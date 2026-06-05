@@ -403,24 +403,7 @@ function GameUI({
   const [showChat, setShowChat] = useState(false);
   const myName = names[view.seat] || `Seat ${view.seat}`;
 
-  // Calculate tricks won for this player
-  const tricksWon = view.tricks?.filter(t => t.cards.some(c => c.seat === view.seat &&
-    (() => {
-      const led = t.cards[0].card.suit;
-      const trump = view.contract?.trump || 'NT';
-      let winner = t.cards[0].seat;
-      let winningCard = t.cards[0].card;
-      for (let i = 1; i < t.cards.length; i++) {
-        const card = t.cards[i].card;
-        if ((trump !== 'NT' && card.suit === trump && winningCard.suit !== trump) ||
-            (card.suit === winningCard.suit && RANK_ORDER.indexOf(card.rank as any) > RANK_ORDER.indexOf(winningCard.rank as any))) {
-          winner = t.cards[i].seat;
-          winningCard = card;
-        }
-      }
-      return winner === view.seat;
-    })()
-  )).length || 0;
+  const tricksWon = view.tricksWonBy[view.seat];
 
   return (
     <div className="flex flex-col h-screen bg-cream overflow-hidden gap-0">
