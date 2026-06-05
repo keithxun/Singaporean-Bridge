@@ -11,7 +11,7 @@ import { BiddingPanel } from '@/components/BiddingPanel';
 import { CallPartnerPanel } from '@/components/CallPartnerPanel';
 import { Chat } from '@/components/Chat';
 import { ContractInfo } from '@/components/ContractInfo';
-import type { Bid, Card, ChatMessage, PlayerView, RoomSnapshot, SeatIndex } from '@sgb/shared';
+import type { Bid, Card, ChatMessage, DealResult, PlayerView, RoomSnapshot, SeatIndex } from '@sgb/shared';
 import { isLegalPlay } from '@sgb/shared';
 
 const TRUMP_LABEL: Record<string, string> = { C: '♣', D: '♦', H: '♥', S: '♠', NT: 'NT' };
@@ -484,14 +484,6 @@ function GameUI({
             {view.phase === 'play' && (
               <ContractInfo view={view} names={names} />
             )}
-            {view.phase === 'scored' && (
-              <button
-                onClick={onNextDeal}
-                className="w-full bg-white hover:bg-gold text-ink font-semibold rounded px-2 py-1 text-xs transition border border-wood-dark"
-              >
-                Next deal
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -530,14 +522,6 @@ function GameUI({
         {view.phase === 'play' && (
           <ContractInfo view={view} names={names} />
         )}
-        {view.phase === 'scored' && (
-          <button
-            onClick={onNextDeal}
-            className="w-full bg-gold hover:bg-yellow-500 text-ink font-semibold rounded px-3 py-2 border-2 border-wood-dark transition"
-          >
-            Next deal
-          </button>
-        )}
       </div>
 
       {/* Hand Area */}
@@ -563,6 +547,17 @@ function GameUI({
         </div>
       )}
 
+      {/* Scored Screen Overlay */}
+      {view.phase === 'scored' && view.lastDealResult && (
+        <ScoredScreen
+          result={view.lastDealResult}
+          contract={view.contract}
+          names={names}
+          scores={view.scores}
+          onNextDeal={onNextDeal}
+        />
+      )}
+
       {/* Chat Modal */}
       {showChat && (
         <div
@@ -585,6 +580,86 @@ function GameUI({
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+const TRUMP_SYMBOL: Record<string, string> = { C: '♣', D: '♦', H: '♥', S: '♠', NT: 'NT' };
+const TRUMP_COLOR: Record<string, string> = { C: 'text-gray-800', D: 'text-red-600', H: 'text-red-600', S: 'text-gray-800', NT: 'text-blue-700' };
+
+function ScoredScreen({
+  result,
+  contract,
+  names,
+  scores,
+  onNextDeal,
+}: {
+  result: DealResult;
+  contract?: PlayerView['contract'];
+  names: Record<number, string>;
+  scores: [number, number, number, number];
+  onNextDeal: () => void;
+}) {
+  const { madeBid, declarerTricks, tricksNeeded, scoreChange } = result;
+  const declarer = contract?.declarer;
+  const trump = contract?.trump;
+
+  return (
+    <div className="fixed inset-0 z-40 flex items-end md:items-center justify-center bg-black/60">
+      <div className="bg-white w-full md:max-w-sm rounded-t-3xl md:rounded-2xl shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className={`px-5 py-4 text-center ${madeBid ? 'bg-emerald-600' : 'bg-red-600'}`}>
+          <div className="text-white text-2xl font-black tracking-wide">
+            {madeBid ? '✓ CONTRACT MADE' : '✗ CONTRACT FAILED'}
+          </div>
+          {contract && (
+            <div className="text-white/90 text-sm mt-1">
+              <span className="font-bold">{contract.level}</span>
+              <span className={`font-bold mx-0.5 ${trump && TRUMP_COLOR[trump] === 'text-red-600' ? 'text-red-200' : 'text-white'}`}>
+                {trump ? TRUMP_SYMBOL[trump] : ''}
+              </span>
+              <span> by {declarer !== undefined ? (names[declarer] ?? `Seat ${declarer}`) : '?'}</span>
+              <span className="ml-2 opacity-80">· {declarerTricks}/{tricksNeeded} tricks</span>
+            </div>
+          )}
+        </div>
+
+        {/* Score breakdown */}
+        <div className="px-5 py-4 space-y-2">
+          <div className="text-xs font-bold text-gray-500 uppercase tracking-widest mb-1">This Deal</div>
+          {([0, 1, 2, 3] as SeatIndex[]).map((s) => (
+            <div key={s} className="flex items-center justify-between text-sm">
+              <span className="font-medium text-gray-800 truncate max-w-[160px]">
+                {names[s] ?? `Seat ${s}`}
+                {s === declarer && <span className="ml-1 text-xs text-gray-400">(declarer)</span>}
+              </span>
+              <span className={`font-bold text-base tabular-nums ${scoreChange[s] > 0 ? 'text-emerald-600' : scoreChange[s] < 0 ? 'text-red-500' : 'text-gray-400'}`}>
+                {scoreChange[s] > 0 ? `+${scoreChange[s]}` : scoreChange[s] === 0 ? '—' : scoreChange[s]}
+              </span>
+            </div>
+          ))}
+
+          <div className="border-t border-gray-200 mt-3 pt-3">
+            <div className="text-xs font-bold text-gray-500 uppercase tracking-widest mb-1">Running Total</div>
+            {([0, 1, 2, 3] as SeatIndex[]).map((s) => (
+              <div key={s} className="flex items-center justify-between text-sm">
+                <span className="text-gray-700 truncate max-w-[160px]">{names[s] ?? `Seat ${s}`}</span>
+                <span className="font-bold tabular-nums text-gray-900">{scores[s]}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* CTA */}
+        <div className="px-5 pb-8 pt-1">
+          <button
+            onClick={onNextDeal}
+            className="w-full bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 text-white font-bold text-base rounded-xl py-4 transition"
+          >
+            Next Deal →
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

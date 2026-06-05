@@ -7,10 +7,12 @@ import type {
   Card,
   ChatMessage,
   Contract,
+  DealResult,
   GameState,
   PlayerInfo,
   SeatIndex,
   Trick,
+  Trump,
 } from './types.js';
 
 const nextSeat = (s: SeatIndex): SeatIndex => ((s + 1) % 4) as SeatIndex;
@@ -151,18 +153,22 @@ function scoreDeal(state: GameState): GameState {
   const need = 6 + level;
   const multiplier = trump === 'NT' ? level + 1 : level;
   const scores = [...state.scores] as [number, number, number, number];
+  const scoreChange: [number, number, number, number] = [0, 0, 0, 0];
+  const madeBid = declarerTricks >= need;
 
-  if (declarerTricks >= need) {
-    const over = declarerTricks - 6; // counts all "over book" tricks
-    for (const s of declarerSide) scores[s] += multiplier * over;
+  if (madeBid) {
+    const over = declarerTricks - 6;
+    for (const s of declarerSide) { scores[s] += multiplier * over; scoreChange[s] = multiplier * over; }
   } else {
     const short = need - declarerTricks;
     for (let s = 0 as SeatIndex; s < 4; s = ((s + 1) as SeatIndex)) {
-      if (!declarerSide.has(s)) scores[s] += multiplier * short;
+      if (!declarerSide.has(s)) { scores[s] += multiplier * short; scoreChange[s] = multiplier * short; }
       if (s === 3) break;
     }
   }
-  return { ...state, phase: 'scored', scores };
+
+  const lastDealResult: DealResult = { madeBid, declarerTricks, tricksNeeded: need, scoreChange };
+  return { ...state, phase: 'scored', scores, lastDealResult };
 }
 
 // View tailored to a single seat (hides other players' hands).
@@ -183,6 +189,7 @@ export interface PlayerView {
   scores: [number, number, number, number];
   lastCompletedTrick?: Trick;
   trumpBroken: boolean;
+  lastDealResult?: DealResult;
 }
 
 export function viewFor(state: GameState, seat: SeatIndex): PlayerView {
@@ -203,6 +210,7 @@ export function viewFor(state: GameState, seat: SeatIndex): PlayerView {
     scores: state.scores,
     lastCompletedTrick: state.tricks[state.tricks.length - 1],
     trumpBroken: state.trumpBroken,
+    lastDealResult: state.lastDealResult,
   };
 }
 

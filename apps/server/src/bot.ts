@@ -178,19 +178,21 @@ export function botPlay(
     const contract = view.contract;
     const partnerConfirmed = view.partnerSeatRevealed !== undefined;
     const shownOuts = getShownOuts(view);
+    const played = getPlayedCards(view);
     const remainingTrumps = countRemainingTrumps(view, hand, contract?.trump);
 
     // Opening lead
     if (!trick || trick.cards.length === 0) {
-      return selectOpeningLead(legal, view, hand, shownOuts);
+      return selectOpeningLead(legal, view, hand, shownOuts, played);
     }
 
     // Follow suit if possible
     const ledSuit = trick.cards[0].card.suit;
     const suitCards = legal.filter((c) => c.suit === ledSuit);
+    const positionInTrick = trick.cards.length; // 0=lead,1=second,2=third,3=fourth
 
     if (suitCards.length > 0) {
-      return selectFollowCard(suitCards, trick, view, hand, contract?.trump);
+      return selectFollowCard(suitCards, trick, view, hand, contract?.trump, positionInTrick, played);
     }
 
     // Cannot follow suit
@@ -237,6 +239,36 @@ export function botPlay(
   }
 }
 
+// Get all cards that have been played so far (excluding own hand)
+function getPlayedCards(view: PlayerView): Set<string> {
+  const played = new Set<string>();
+  if (Array.isArray(view.tricks)) {
+    for (const trick of view.tricks) {
+      for (const { card } of trick.cards) played.add(`${card.rank}${card.suit}`);
+    }
+  }
+  if (view.currentTrick) {
+    for (const { card } of view.currentTrick.cards) played.add(`${card.rank}${card.suit}`);
+  }
+  return played;
+}
+
+// Check if a card has already been played
+function isPlayed(card: Card, played: Set<string>): boolean {
+  return played.has(`${card.rank}${card.suit}`);
+}
+
+// Get highest unplayed card of a suit (excluding own hand)
+function highestUnplayed(suit: string, hand: Card[], played: Set<string>): Card | undefined {
+  for (const rank of RANKS) {
+    const card: Card = { suit: suit as any, rank };
+    if (!played.has(`${rank}${suit}`) && !hand.some(h => h.suit === card.suit && h.rank === card.rank)) {
+      return card;
+    }
+  }
+  return undefined;
+}
+
 // Track which suits each opponent has shown out of (void)
 function getShownOuts(view: PlayerView): Map<SeatIndex, Set<string>> {
   const outs = new Map<SeatIndex, Set<string>>();
@@ -247,28 +279,52 @@ function getShownOuts(view: PlayerView): Map<SeatIndex, Set<string>> {
   for (const trick of view.tricks) {
     if (trick.cards.length <= 1) continue;
     const ledSuit = trick.cards[0].card.suit;
-
     for (let i = 1; i < trick.cards.length; i++) {
       const { seat, card } = trick.cards[i];
-      // If didn't follow the led suit, they're void
-      if (card.suit !== ledSuit) {
-        outs.get(seat)?.add(ledSuit);
-      }
+      if (card.suit !== ledSuit) outs.get(seat)?.add(ledSuit);
     }
   }
 
-  // Check current trick
   if (view.currentTrick && view.currentTrick.cards.length > 1) {
     const ledSuit = view.currentTrick.cards[0].card.suit;
     for (let i = 1; i < view.currentTrick.cards.length; i++) {
       const { seat, card } = view.currentTrick.cards[i];
-      if (card.suit !== ledSuit) {
-        outs.get(seat)?.add(ledSuit);
-      }
+      if (card.suit !== ledSuit) outs.get(seat)?.add(ledSuit);
     }
   }
 
   return outs;
+}
+
+// Determine if a seat is on declarer's side
+function isDeclarerSide(seat: SeatIndex, view: PlayerView): boolean {
+  if (!view.contract) return false;
+  const declarer = view.contract.declarer;
+  const partner = view.partnerSeatRevealed;
+  return seat === declarer || (partner !== undefined && seat === partner);
+}
+
+// Find declarer's likely weakest suits based on bid and played card history
+function declarerWeakSuits(view: PlayerView, played: Set<string>, shownOuts: Map<SeatIndex, Set<string>>): string[] {
+  if (!view.contract) return [];
+  const declarer = view.contract.declarer;
+  const trump = view.contract.trump;
+  const suits = SUITS.filter(s => s !== trump);
+
+  // Suits where declarer is known void
+  const declarerVoids = shownOuts.get(declarer) || new Set<string>();
+
+  // Rank suits: declarer voids first, then suits where ace is still unplayed (more danger for us)
+  return suits.sort((a, b) => {
+    const aVoid = declarerVoids.has(a) ? 1 : 0;
+    const bVoid = declarerVoids.has(b) ? 1 : 0;
+    if (aVoid !== bVoid) return bVoid - aVoid; // voids lead to ruffs, avoid
+    // Prefer leading suits where the ace hasn't been played yet (safe lead)
+    const aAcePlayed = played.has(`A${a}`);
+    const bAcePlayed = played.has(`A${b}`);
+    if (aAcePlayed !== bAcePlayed) return (aAcePlayed ? -1 : 1); // prefer suit where ace is played (safer)
+    return 0;
+  });
 }
 
 // Count remaining trump cards
@@ -344,50 +400,65 @@ function selectTrumpCard(trumpCards: Card[], winningCard: Card | undefined, part
 }
 
 // Select opening lead card
-function selectOpeningLead(legal: Card[], view: PlayerView, hand: Card[], shownOuts: Map<SeatIndex, Set<string>>): Card {
+function selectOpeningLead(legal: Card[], view: PlayerView, hand: Card[], shownOuts: Map<SeatIndex, Set<string>>, played: Set<string>): Card {
   const partnerConfirmed = view.partnerSeatRevealed !== undefined;
+  const onDeclarerSide = isDeclarerSide(view.seat, view);
 
-  // Lead from suit partner is void in (help partner ruff)
-  if (partnerConfirmed && view.partnerSeatRevealed) {
-    const partnerVoids = shownOuts.get(view.partnerSeatRevealed) || new Set();
-    for (const voidSuit of partnerVoids) {
-      const voidCards = legal.filter((c) => c.suit === voidSuit);
-      if (voidCards.length > 0) {
-        // Lead high from void suit to encourage partner
-        voidCards.sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
-        return voidCards[0];
+  if (onDeclarerSide) {
+    // Declaring side: lead from suit partner is void in (help partner ruff)
+    if (partnerConfirmed && view.partnerSeatRevealed) {
+      const partnerVoids = shownOuts.get(view.partnerSeatRevealed) || new Set();
+      for (const voidSuit of partnerVoids) {
+        const voidCards = legal.filter((c) => c.suit === voidSuit);
+        if (voidCards.length > 0) {
+          voidCards.sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
+          return voidCards[0];
+        }
       }
     }
-  }
-
-  // Lead weak suit (force opponent setup)
-  const suits = analyzeSuits(hand);
-  for (const suit of suits) {
-    if (suit.strength === 'weak') {
-      const suitCards = legal.filter((c) => c.suit === suit.suit);
+  } else {
+    // Defending side: lead through declarer's weakness
+    const weakSuits = declarerWeakSuits(view, played, shownOuts);
+    for (const suit of weakSuits) {
+      const suitCards = legal.filter((c) => c.suit === suit);
       if (suitCards.length > 0) {
-        suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-        return suitCards[0]; // Lead low from weak suit
+        // Lead 4th highest (or lowest if fewer than 4 cards)
+        suitCards.sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
+        const idx = Math.min(3, suitCards.length - 1);
+        return suitCards[idx];
       }
     }
   }
 
-  // Fallback: lead from longest suit
+  // Lead 4th highest of longest suit
+  const suits = analyzeSuits(hand);
   const longest = suits[0];
   const suitCards = legal.filter((c) => c.suit === longest.suit);
   if (suitCards.length > 0) {
     suitCards.sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
-    return suitCards[0];
+    const idx = Math.min(3, suitCards.length - 1);
+    return suitCards[idx];
   }
 
   return legal[0];
 }
 
 // Select which card to play when following suit
-function selectFollowCard(suitCards: Card[], trick: Trick, view: PlayerView, hand: Card[], trump?: Trump): Card {
+function selectFollowCard(suitCards: Card[], trick: Trick, view: PlayerView, hand: Card[], trump: Trump | undefined, positionInTrick: number, played: Set<string>): Card {
   const trickWinner = winnerOfTrick(trick, trump || 'NT');
   const partnerConfirmed = view.partnerSeatRevealed !== undefined;
   const partnerIsWinning = partnerConfirmed && trickWinner === view.partnerSeatRevealed;
+  const winningCard = trick.cards.find((t) => t.seat === trickWinner)?.card;
+
+  // Second hand low: play low unless we can beat a dangerous card
+  if (positionInTrick === 1 && !partnerIsWinning) {
+    const opponentHigh = winningCard && ['A', 'K'].includes(winningCard.rank);
+    if (!opponentHigh) {
+      // Safe to play low (second hand low principle)
+      suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
+      return suitCards[0];
+    }
+  }
 
   // If partner is winning: play low (keep honors)
   if (partnerIsWinning) {
@@ -395,21 +466,26 @@ function selectFollowCard(suitCards: Card[], trick: Trick, view: PlayerView, han
     return suitCards[0];
   }
 
-  // Can we beat the current winner?
-  const winningCard = trick.cards.find((t) => t.seat === trickWinner)?.card;
-  const canBeat = suitCards.some((c) => RANK_ORDER[c.rank] > RANK_ORDER[winningCard?.rank || '2']);
+  // Third hand high: if third to play, try to win
+  const canBeat = suitCards.some((c) => winningCard ? RANK_ORDER[c.rank] > RANK_ORDER[winningCard.rank] : true);
 
   if (canBeat) {
-    // Play smallest card that beats winner (honor retention)
+    // Card counting: check if Ace is still out — if so, play King to smoke it out
+    if (winningCard && trump && suitCards.some(c => c.rank === 'K')) {
+      const aceOfSuit = `A${suitCards[0].suit}`;
+      if (!played.has(aceOfSuit) && !hand.some(h => h.suit === suitCards[0].suit && h.rank === 'A')) {
+        const king = suitCards.find(c => c.rank === 'K');
+        if (king) return king; // Play king to force ace
+      }
+    }
+    // Play smallest winning card (honor retention)
     suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
     for (const card of suitCards) {
-      if (RANK_ORDER[card.rank] > RANK_ORDER[winningCard?.rank || '2']) {
-        return card;
-      }
+      if (winningCard ? RANK_ORDER[card.rank] > RANK_ORDER[winningCard.rank] : true) return card;
     }
   }
 
-  // Cannot beat: play smallest card
+  // Cannot beat: play smallest
   suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
   return suitCards[0];
 }
