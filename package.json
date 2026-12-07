@@ -7,7 +7,7 @@
     "apps/*"
   ],
   "scripts": {
-    "test": "npm run test -w @sgb/shared",
+    "test": "npm run test -w @sgb/shared && npm run test -w @sgb/server",
     "build:shared": "npm run build -w @sgb/shared",
     "dev:server": "npm run dev -w @sgb/server",
     "dev:web": "npm run dev -w @sgb/web",

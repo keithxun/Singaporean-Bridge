@@ -4,7 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts"
+    "start": "tsx src/index.ts",
+    "pretest": "npm run build -w @sgb/shared",
+    "test": "node --import tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@sgb/shared": "*",

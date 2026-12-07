@@ -64,95 +64,19 @@ The AI chooses trump by analyzing point strength in each suit:
 
 ### Responding to Existing Bid
 
-When another player has already bid, the AI uses a competitive strategy:
-
-```
-1. Calculate what bid level AI would make with its own points
-2. If calculated level > current highest bid level → Outbid
-3. Otherwise → Pass
-```
-
-This creates natural competition without forcing artificial bidding.
-
-**Example:**
-- Current highest bid: Level 2 (needs 17+ points to open)
-- AI has 18 points
-  - Calculated level: 2 (17-19 points range)
-  - 2 is NOT > 2 → Pass
-- AI has 20 points
-  - Calculated level: 3 (20+ points range)
-  - 3 > 2 → Outbid with Level 3
-
----
+The bot compares its preferred bid with the current bid using the engine's auction order. At the same level the order is clubs, diamonds, hearts, spades, then no trump. A hand worth 1♠ can bid over 1♣. The same hand passes over 1NT.
 
 ## 2. Partner Calling Strategy
 
-The AI simply picks a random card that is not in its hand. This is basic but functional - future improvements could:
-- Pick cards that partner likely doesn't have
-- Consider suit distribution
-- Strategic card selection based on hand strength
-
----
+Smart reads the trump suit from the winning bid. It calls the highest missing ace, king, or queen of trump. If it holds all three, it calls the highest missing card in a side suit. In no trump, it considers all four suits. For example, holding K♠ and Q♠ in a spade contract, it calls A♠.
 
 ## 3. Card Play Strategy
 
-### Core Decision Tree
+Smart starts with the legal cards in its hand. It knows declarer's seat and can see whether it holds the called card. The holder can therefore help declarer before anyone else knows the partnership. Once the called card appears, each defender also knows who the other defender is.
 
-When it's the AI's turn to play:
+When a known teammate is winning, Smart follows low or discards a low side card if it can. Otherwise it checks which legal cards beat the current winner using the engine's trick rules. In last seat it takes the trick with the cheapest winner it has. For example, if hearts are trump and the bot has no clubs, 2♥ can beat A♣. If another player has already trumped with 6♥, the bot needs a higher heart.
 
-```
-1. CAN FOLLOW SUIT?
-   ├─ YES → Play highest card of led suit
-   └─ NO → Continue to step 2
-
-2. IS PARTNER CONFIRMED?
-   ├─ NO → Play normally (own strategy)
-   └─ YES → Consider partner assistance (step 3)
-
-3. DOES PARTNER HAVE ACE (HIGHEST CARD)?
-   ├─ YES & PARTNER WINNING → Don't trump, play low off-suit
-   └─ NO → Continue to step 4
-
-4. CAN I BEAT CURRENT WINNER?
-   ├─ YES → Play lowest trump (minimize waste)
-   ├─ NO & PARTNER WINNING → Play off-suit
-   └─ NO & OPPONENT WINNING → Play lowest trump
-```
-
-### Opening Lead (No Tricks Played Yet)
-
-```
-IF partner is confirmed:
-  - Detect which suit partner is missing
-  - Lead that suit (so partner can trump it)
-  - Play highest card in that suit
-
-IF partner not confirmed:
-  - Play highest legal card
-```
-
-### Following Suit
-
-```
-IF led suit cards available:
-  - Play highest card of led suit
-  - (Follow standard bridge convention)
-```
-
-### Cannot Follow Suit
-
-```
-IF partner has highest card AND partner is winning:
-  - Play off-suit (don't waste trump)
-  ELSE:
-  - Consider trumping:
-    - If can beat current winner → play lowest trump
-    - If opponent winning → play lowest trump
-    - If partner winning → play off-suit if available
-    
-IF no good option:
-  - Play smallest card (minimize loss)
-```
+Earlier in the trick, Smart sometimes plays low in second seat or plays a winning king in third seat to draw out the ace. On lead, the declaring side can lead a suit its known teammate has run out of.
 
 ### Partner Detection
 
@@ -190,7 +114,6 @@ Result: Can "feed" that suit on opening lead
 ✅ Protects partner's winning cards  
 
 ### Current Limitations
-❌ Partner calling is random (not strategic)  
 ❌ Doesn't count opponent cards  
 ❌ Doesn't plan multiple tricks ahead  
 ❌ Doesn't consider risk vs. reward in edge cases  
@@ -205,9 +128,7 @@ Key functions:
 - `countPoints(hand)` - Calculate hand value with distribution bonus
 - `bestSuit(hand)` - Select trump suit by point analysis
 - `botBid(view, difficulty)` - Bidding logic
-- `botCallPartner(hand)` - Partner card selection
+- `botCallPartner(view, difficulty)` - Partner card selection
 - `botPlay(view, hand, difficulty)` - Card play logic
-- `getPartnerMissingSuits(view)` - Detect suits partner is missing
-- `winnerOfTrick(trick, trump)` - Evaluate trick winner
-- `leadCard(hand)` - Select opening lead card
-
+- `knownTeammate(view, hand)` - Identify a teammate using public play or the bot's own called card
+- `trickWinner(trick, trump)` - Shared game rule for deciding who wins a trick
