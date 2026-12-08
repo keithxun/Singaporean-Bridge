@@ -1,6 +1,9 @@
 import {
-  canFollow,
+  cardEquals,
+  createDeck,
+  isHigherBid,
   isLegalPlay,
+  trickWinner,
   RANK_ORDER,
   RANKS,
   SUITS,
@@ -99,62 +102,24 @@ export function botBid(view: PlayerView, difficulty: 'random' | 'smart' = 'smart
 
   const myBidLevel = calculateBidLevel(points);
 
-  // If someone already bid: only bid if we have higher level
-  if (view.highestBid) {
-    const currentLevel = view.highestBid.bid.level;
-    // Adjust threshold up based on opponent bid strength (don't over-bid)
-    if (myBidLevel && myBidLevel > currentLevel) {
-      return { level: myBidLevel, trump: bestSuit(hand) };
-    }
-    return 'pass';
-  }
-
-  // No one has bid: bid our level if we have one
-  if (!myBidLevel) {
-    return 'pass';
-  }
-
-  return { level: myBidLevel, trump: bestSuit(hand) };
+  if (!myBidLevel) return 'pass';
+  const candidate = { level: myBidLevel, trump: bestSuit(hand) };
+  return isHigherBid(candidate, view.highestBid?.bid) ? candidate : 'pass';
 }
 
-export function botCallPartner(hand: Card[], trumpSuit?: string): Card {
-  const pointMap: Record<string, number> = { A: 4, K: 3, Q: 2, J: 1 };
-
-  // Strategy: 70% call trump (strong partner setup), 30% call balanced card
-  const usesTrump = Math.random() < 0.7;
-
-  if (usesTrump && trumpSuit && trumpSuit !== 'NT' && SUITS.includes(trumpSuit as any)) {
-    // Call highest trump not in hand
-    const trumpRanks = [...RANKS].reverse();
-    for (const rank of trumpRanks) {
-      const card: Card = { suit: trumpSuit as Exclude<Trump, 'NT'>, rank };
-      if (!hand.some((h) => h.suit === card.suit && h.rank === card.rank)) {
-        return card;
-      }
-    }
+export function botCallPartner(view: PlayerView, difficulty: 'random' | 'smart' = 'smart'): Card {
+  const available = createDeck().filter(card => !view.myHand.some(held => cardEquals(held, card)));
+  if (difficulty === 'random') {
+    const pool = available.filter(card => RANK_ORDER[card.rank] <= RANK_ORDER.Q);
+    return pool[Math.floor(Math.random() * pool.length)];
   }
 
-  // Fallback: call a card that helps distribute strength
-  // Prefer mid-range cards (not A-K which might be critical)
-  const allCards: Card[] = [];
-  for (const suit of SUITS) {
-    for (const rank of RANKS) {
-      allCards.push({ suit, rank });
-    }
-  }
-  const available = allCards.filter((c) => !hand.some((h) => h.suit === c.suit && h.rank === c.rank));
-
-  // Prefer balanced cards (not all honors)
-  const midCards = available.filter((c) => {
-    const pts = pointMap[c.rank] || 0;
-    return pts <= 2; // Jack and below, avoid A-K
-  });
-
-  if (midCards.length > 0) {
-    return midCards[Math.floor(Math.random() * midCards.length)];
-  }
-
-  return available[Math.floor(Math.random() * available.length)];
+  const trump = view.highestBid?.bid.trump;
+  if (!trump) throw new Error('A partner call needs a winning bid');
+  // Stable sort breaks equal ranks in deck suit order.
+  available.sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
+  const trumpHonor = available.find(card => card.suit === trump && RANK_ORDER[card.rank] >= RANK_ORDER.Q);
+  return trumpHonor ?? available.find(card => card.suit !== trump)!;
 }
 
 export function botPlay(
@@ -176,60 +141,35 @@ export function botPlay(
     // Smart play logic
     const trick = view.currentTrick;
     const contract = view.contract;
-    const partnerConfirmed = view.partnerSeatRevealed !== undefined;
-    const shownOuts = getShownOuts(view);
+    const teammate = knownTeammate(view, hand);
     const played = getPlayedCards(view);
-    const remainingTrumps = countRemainingTrumps(view, hand, contract?.trump);
-
-    // Opening lead
     if (!trick || trick.cards.length === 0) {
-      return selectOpeningLead(legal, view, hand, shownOuts, played);
+      return selectOpeningLead(legal, view, hand, getShownOuts(view), played, teammate);
     }
 
-    // Follow suit if possible
+    const trump = contract?.trump ?? 'NT';
+    const winner = trickWinner(trick, trump);
     const ledSuit = trick.cards[0].card.suit;
-    const suitCards = legal.filter((c) => c.suit === ledSuit);
-    const positionInTrick = trick.cards.length; // 0=lead,1=second,2=third,3=fourth
+    // Following suit is already enforced. On a discard, save trumps if possible.
+    legal.sort((a, b) => Number(a.suit === trump) - Number(b.suit === trump)
+      || RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
+    if (winner === teammate) return legal[0];
 
-    if (suitCards.length > 0) {
-      return selectFollowCard(suitCards, trick, view, hand, contract?.trump, positionInTrick, played);
+    const following = legal[0].suit === ledSuit;
+    const winningCard = trick.cards.find(play => play.seat === winner)!.card;
+    if (following && trick.cards.length === 1 && !['A', 'K'].includes(winningCard.rank)) {
+      return legal[0];
     }
 
-    // Cannot follow suit
-    const trickWinner = winnerOfTrick(trick, contract?.trump || 'NT');
-    const partnerIsWinning = partnerConfirmed && trickWinner === view.partnerSeatRevealed;
-    const winningCard = trick.cards.find((t) => t.seat === trickWinner)?.card;
-
-    // If partner is winning with high card: throw off-suit (signal)
-    if (partnerIsWinning && winningCard && ['A', 'K', 'Q'].includes(winningCard.rank)) {
-      const offSuit = legal.filter((c) => !contract || c.suit !== contract.trump);
-      if (offSuit.length > 0) {
-        offSuit.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-        return offSuit[0];
-      }
+    const winners = legal.filter(card =>
+      trickWinner({ ...trick, cards: [...trick.cards, { seat: view.seat, card }] }, trump) === view.seat);
+    // With one player still to act, a winning king can draw out the ace.
+    if (following && trick.cards.length === 2 && !played.has(`A${ledSuit}`)
+        && !hand.some(card => card.suit === ledSuit && card.rank === 'A')) {
+      const king = winners.find(card => card.rank === 'K');
+      if (king) return king;
     }
-
-    // Trump logic
-    if (contract) {
-      const trumpCards = legal.filter((c) => c.suit === contract.trump);
-      if (trumpCards.length > 0) {
-        // Analyze if we should trump
-        if (shouldTrump(trick, winningCard, trumpCards, partnerIsWinning, remainingTrumps)) {
-          return selectTrumpCard(trumpCards, winningCard, partnerIsWinning);
-        } else {
-          // Throw off-suit low card
-          const offSuit = legal.filter((c) => c.suit !== contract.trump);
-          if (offSuit.length > 0) {
-            offSuit.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-            return offSuit[0];
-          }
-        }
-      }
-    }
-
-    // Fallback: play smallest card
-    legal.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-    return legal[0];
+    return winners[0] ?? legal[0];
   } catch (error) {
     const legal = hand.filter((c) => isLegalPlay(hand, c, view.currentTrick, view.contract?.trump, view.trumpBroken));
     if (legal.length > 0) {
@@ -296,12 +236,18 @@ function getShownOuts(view: PlayerView): Map<SeatIndex, Set<string>> {
   return outs;
 }
 
-// Determine if a seat is on declarer's side
-function isDeclarerSide(seat: SeatIndex, view: PlayerView): boolean {
-  if (!view.contract) return false;
-  const declarer = view.contract.declarer;
-  const partner = view.partnerSeatRevealed;
-  return seat === declarer || (partner !== undefined && seat === partner);
+// The holder knows the declarer is their teammate before the public reveal.
+function knownTeammate(view: PlayerView, hand: Card[]): SeatIndex | undefined {
+  if (!view.contract) return undefined;
+  const { declarer, partnerCard } = view.contract;
+  const holder = view.partnerSeatRevealed;
+  if (view.seat === declarer) return holder;
+  if (holder === undefined) {
+    return hand.some(card => cardEquals(card, partnerCard)) ? declarer : undefined;
+  }
+  if (view.seat === holder) return declarer;
+  return ([0, 1, 2, 3] as const).find(seat =>
+    seat !== view.seat && seat !== declarer && seat !== holder);
 }
 
 // Find declarer's likely weakest suits based on bid and played card history
@@ -327,87 +273,14 @@ function declarerWeakSuits(view: PlayerView, played: Set<string>, shownOuts: Map
   });
 }
 
-// Count remaining trump cards
-function countRemainingTrumps(view: PlayerView, hand: Card[], trump?: Trump): number {
-  if (!trump || trump === 'NT') return 0;
-
-  // Count trumps in hand
-  const inHand = hand.filter((c) => c.suit === trump).length;
-
-  // Estimate trumps played
-  let played = 0;
-  if (Array.isArray(view.tricks)) {
-    for (const trick of view.tricks) {
-      for (const { card } of trick.cards) {
-        if (card.suit === trump) played++;
-      }
-    }
-  }
-  if (view.currentTrick) {
-    for (const { card } of view.currentTrick.cards) {
-      if (card.suit === trump) played++;
-    }
-  }
-
-  // 13 total per suit, minus what we see
-  return 13 - inHand - played;
-}
-
-// Decide if we should trump this trick
-function shouldTrump(
-  trick: Trick,
-  winningCard: Card | undefined,
-  trumpCards: Card[],
-  partnerIsWinning: boolean,
-  remainingTrumps: number
-): boolean {
-  // Always trump if we can beat winner and partner isn't winning
-  if (winningCard && !partnerIsWinning) {
-    const lowestTrump = trumpCards.reduce((min, c) => RANK_ORDER[c.rank] < RANK_ORDER[min.rank] ? c : min);
-    if (RANK_ORDER[lowestTrump.rank] > RANK_ORDER[winningCard.rank]) {
-      return true; // We can beat them
-    }
-  }
-
-  // Don't waste trump if partner is already winning
-  if (partnerIsWinning) return false;
-
-  // Don't waste high trump if many remain
-  if (remainingTrumps > 5 && trumpCards[0].rank === 'A') return false;
-
-  return false;
-}
-
-// Select which trump to play
-function selectTrumpCard(trumpCards: Card[], winningCard: Card | undefined, partnerIsWinning: boolean): Card {
-  if (partnerIsWinning) {
-    // Throw smallest trump
-    trumpCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-    return trumpCards[0];
-  }
-
-  // Try to win with smallest possible trump
-  trumpCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-  if (winningCard) {
-    for (const trump of trumpCards) {
-      if (RANK_ORDER[trump.rank] > RANK_ORDER[winningCard.rank]) {
-        return trump; // Return smallest trump that beats winner
-      }
-    }
-  }
-
-  return trumpCards[0]; // Fallback: play smallest
-}
-
 // Select opening lead card
-function selectOpeningLead(legal: Card[], view: PlayerView, hand: Card[], shownOuts: Map<SeatIndex, Set<string>>, played: Set<string>): Card {
-  const partnerConfirmed = view.partnerSeatRevealed !== undefined;
-  const onDeclarerSide = isDeclarerSide(view.seat, view);
+function selectOpeningLead(legal: Card[], view: PlayerView, hand: Card[], shownOuts: Map<SeatIndex, Set<string>>, played: Set<string>, teammate: SeatIndex | undefined): Card {
+  const onDeclarerSide = view.seat === view.contract?.declarer || teammate === view.contract?.declarer;
 
   if (onDeclarerSide) {
     // Declaring side: lead from suit partner is void in (help partner ruff)
-    if (partnerConfirmed && view.partnerSeatRevealed) {
-      const partnerVoids = shownOuts.get(view.partnerSeatRevealed) || new Set();
+    if (teammate !== undefined) {
+      const partnerVoids = shownOuts.get(teammate) || new Set();
       for (const voidSuit of partnerVoids) {
         const voidCards = legal.filter((c) => c.suit === voidSuit);
         if (voidCards.length > 0) {
@@ -441,53 +314,6 @@ function selectOpeningLead(legal: Card[], view: PlayerView, hand: Card[], shownO
   }
 
   return legal[0];
-}
-
-// Select which card to play when following suit
-function selectFollowCard(suitCards: Card[], trick: Trick, view: PlayerView, hand: Card[], trump: Trump | undefined, positionInTrick: number, played: Set<string>): Card {
-  const trickWinner = winnerOfTrick(trick, trump || 'NT');
-  const partnerConfirmed = view.partnerSeatRevealed !== undefined;
-  const partnerIsWinning = partnerConfirmed && trickWinner === view.partnerSeatRevealed;
-  const winningCard = trick.cards.find((t) => t.seat === trickWinner)?.card;
-
-  // Second hand low: play low unless we can beat a dangerous card
-  if (positionInTrick === 1 && !partnerIsWinning) {
-    const opponentHigh = winningCard && ['A', 'K'].includes(winningCard.rank);
-    if (!opponentHigh) {
-      // Safe to play low (second hand low principle)
-      suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-      return suitCards[0];
-    }
-  }
-
-  // If partner is winning: play low (keep honors)
-  if (partnerIsWinning) {
-    suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-    return suitCards[0];
-  }
-
-  // Third hand high: if third to play, try to win
-  const canBeat = suitCards.some((c) => winningCard ? RANK_ORDER[c.rank] > RANK_ORDER[winningCard.rank] : true);
-
-  if (canBeat) {
-    // Card counting: check if Ace is still out — if so, play King to smoke it out
-    if (winningCard && trump && suitCards.some(c => c.rank === 'K')) {
-      const aceOfSuit = `A${suitCards[0].suit}`;
-      if (!played.has(aceOfSuit) && !hand.some(h => h.suit === suitCards[0].suit && h.rank === 'A')) {
-        const king = suitCards.find(c => c.rank === 'K');
-        if (king) return king; // Play king to force ace
-      }
-    }
-    // Play smallest winning card (honor retention)
-    suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-    for (const card of suitCards) {
-      if (winningCard ? RANK_ORDER[card.rank] > RANK_ORDER[winningCard.rank] : true) return card;
-    }
-  }
-
-  // Cannot beat: play smallest
-  suitCards.sort((a, b) => RANK_ORDER[a.rank] - RANK_ORDER[b.rank]);
-  return suitCards[0];
 }
 
 // Detect which suits the partner is out of (missing) by analyzing tricks
@@ -525,23 +351,4 @@ function leadCard(hand: Card[]): Card {
   // Lead highest card
   const sorted = [...hand].sort((a, b) => RANK_ORDER[b.rank] - RANK_ORDER[a.rank]);
   return sorted[0];
-}
-
-function winnerOfTrick(trick: Trick, trump: Trump): SeatIndex {
-  if (trick.cards.length === 0) throw new Error('Cannot determine winner of empty trick');
-  const led = trick.cards[0].card.suit;
-  let winner: SeatIndex = trick.cards[0].seat;
-  let winningCard: Card = trick.cards[0].card;
-
-  for (let i = 1; i < trick.cards.length; i++) {
-    const { seat, card } = trick.cards[i];
-    if (
-      (trump !== 'NT' && card.suit === trump && winningCard.suit !== trump) ||
-      (card.suit === winningCard.suit && RANK_ORDER[card.rank] > RANK_ORDER[winningCard.rank])
-    ) {
-      winner = seat;
-      winningCard = card;
-    }
-  }
-  return winner;
 }
